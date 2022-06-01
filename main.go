@@ -1,122 +1,120 @@
 package main
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"io/ioutil"
-	"log"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
-var (
-	outDir string
-)
-
-func init() {
-	cmd.Flags().StringVarP(&outDir, "outdir", "o", ".", "The name of the directory.")
-}
-
-var cmd = &cobra.Command{
-	Use:   "k8split -o <dir> <file>",
-	Short: "Split a composite yaml file into multiple distinct files",
-	Long:  "Split a composite yaml file into multiple distinct files",
-
-	Args: func(cmd *cobra.Command, args []string) error {
-		if len(args) < 1 {
-			return errors.New("requires an input file")
-		}
-
-		_, err := os.Stat(args[0])
-		if err != nil {
-			return fmt.Errorf("unable to open file %s - %s", args[0], err)
-		}
-		return nil
-	},
-
-	Run: func(cmd *cobra.Command, args []string) {
-
-		_, err := os.Stat(outDir)
-		if err != nil {
-			log.Fatal(err)
-		}
-
-		d, err := ioutil.ReadFile(args[0])
-		if err != nil {
-			log.Fatal(err)
-		}
-
-		log.Printf("splitting %s...", args[0])
-
-		dec := yaml.NewDecoder(bytes.NewReader(d))
-
-		names := map[string]int{}
-		i := 0
-
-		for {
-			data := map[string]interface{}{}
-			if err := dec.Decode(&data); err != nil {
-				if err.Error() == "EOF" {
-					break
+func newCommand() *cobra.Command {
+	var outDir string
+	cmd := &cobra.Command{
+		Use:   "k8split [file|-]",
+		Short: "Split Kubernetes YAML from a file or stdin into separate files",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			input := cmd.InOrStdin()
+			if len(args) == 0 && input == os.Stdin {
+				info, err := os.Stdin.Stat()
+				if err != nil {
+					return fmt.Errorf("checking stdin: %w", err)
 				}
-				log.Fatalf("error reading yaml document %d: %s", i, err)
+				if info.Mode()&os.ModeCharDevice != 0 {
+					return fmt.Errorf("provide a file, pipe YAML, or use - to read stdin")
+				}
 			}
 
-			// skip empty documents
-			if len(data) < 1 {
-				continue
+			cmd.SilenceUsage = true
+			if len(args) == 1 && args[0] != "-" {
+				file, err := os.Open(args[0])
+				if err != nil {
+					return err
+				}
+				defer file.Close()
+				input = file
 			}
 
-			p, err := yaml.Marshal(data)
-			if err != nil {
-				log.Fatalf("error creating yaml for document %d: %s", i, err)
+			if err := os.MkdirAll(outDir, 0755); err != nil {
+				return fmt.Errorf("creating output directory: %w", err)
 			}
-
-			// deduce the name of the
-			kind, ok := data["kind"].(string)
-			if !ok {
-				log.Fatalf("no `Kind` field specified for yaml document %d in this file.", i)
-			}
-
-			metadata, ok := data["metadata"].(map[string]interface{})
-			if !ok {
-				log.Fatalf("no `Metadata` field specified for yaml document %d in this file.", i)
-			}
-
-			n, ok := metadata["name"].(string)
-			if !ok {
-				log.Fatalf("no `Metadata.name` field specified for yaml document %d in this file.", i)
-			}
-
-			name := fmt.Sprintf("%s-%s", kind, n)
-
-			c, _ := names[name]
-			names[name] = c + 1
-
-			fName := fmt.Sprintf("%s_%d.yaml", strings.ToLower(name), c)
-			if c == 0 {
-				fName = fmt.Sprintf("%s.yaml", strings.ToLower(name))
-			}
-
-			log.Println("Writing file:", fName)
-
-			err = ioutil.WriteFile(fmt.Sprintf("%s/%s", outDir, fName), p, 0644)
-			if err != nil {
-				log.Fatal("error writing file: ", err)
-			}
-			i++
-		}
-	},
+			return split(input, outDir, cmd.ErrOrStderr())
+		},
+	}
+	cmd.Flags().StringVarP(&outDir, "outdir", "o", ".", "Directory for split manifests")
+	return cmd
 }
 
-// usage:
-// k8split -o <dir <file>
+func split(input io.Reader, outDir string, progress io.Writer) error {
+	dec := yaml.NewDecoder(input)
+	names := make(map[string]int)
+	for i := 1; ; i++ {
+		var data map[string]interface{}
+		if err := dec.Decode(&data); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("reading document %d: %w", i, err)
+		}
+		if len(data) == 0 {
+			continue
+		}
+
+		kind, _ := data["kind"].(string)
+		metadata, _ := data["metadata"].(map[string]interface{})
+		name, _ := metadata["name"].(string)
+		if strings.TrimSpace(kind) == "" {
+			return fmt.Errorf("document %d: missing or invalid kind", i)
+		}
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("document %d: missing or invalid metadata.name", i)
+		}
+		base := strings.ToLower(kind + "-" + name)
+		if strings.ContainsAny(base, "/\\:\x00") {
+			return fmt.Errorf("document %d: unsafe filename in kind or metadata.name", i)
+		}
+
+		stem := base
+		for names[stem] > 0 {
+			stem = fmt.Sprintf("%s_%d", base, names[base])
+			names[base]++
+		}
+		names[stem] = 1
+		path := filepath.Join(outDir, stem+".yaml")
+		p, err := yaml.Marshal(data)
+		if err != nil {
+			return fmt.Errorf("encoding document %d: %w", i, err)
+		}
+		if err := writeManifest(path, p); err != nil {
+			return fmt.Errorf("writing document %d to %s: %w", i, path, err)
+		}
+		fmt.Fprintln(progress, "Wrote", path)
+	}
+}
+
+// Replace the directory entry without following an existing output symlink.
+func writeManifest(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".k8split-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
+}
+
 func main() {
-	if err := cmd.Execute(); err != nil {
-		log.Fatal(err)
+	if err := newCommand().Execute(); err != nil {
+		os.Exit(1)
 	}
 }

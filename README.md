@@ -1,44 +1,40 @@
-`k8split`
----
+# k8split
 
-A CLI for splitting multidocument yaml files into discrete documents. Useful when converting k8s manifests to be fed into `kustomize`.
+Split a stream of Kubernetes YAML into one file per resource, for example
+to prepare manifests for Kustomize.
 
-## Details
+## Install
 
-Documents are named by their "kind" and a numerical postfix. For example, a document with two `Deployment` objects would produce the files `deployment.yaml` and `deployment_1.yaml`.
-
-## Installation
-
-```console
-go get -u github.com/brendanjryan/k8split
-```
+From a checkout with Go 1.17 or newer, run `go install .`.
 
 ## Usage
 
-Default:
-```console
-k8split file.yaml
-``` 
-
-To specify an output folder:
-
-```console
-k8split -o /split file.yaml
+```sh
+k8split manifests.yaml
+k8split -o output manifests.yaml
+helm template myapp ./chart | k8split -o output
+k8split -o output < manifests.yaml
+k8split -o output -
 ```
 
+A filename takes precedence over stdin. Omit the filename to read a pipe
+or redirected file. Use `-` to explicitly read stdin, including at a terminal.
 
-## Example 
+Use `-o` or `--outdir` to select an output directory. It defaults to the
+current directory. k8split creates missing directories and reports each
+written file on stderr.
 
-```console
-⇒  k8split config.yaml
-2019/09/23 15:45:55 splitting config.yaml...
-2019/09/23 15:45:55 split file into 8 chunks
-2019/09/23 15:45:55 Writing file: namespace.yaml
-2019/09/23 15:45:55 Writing file: deployment.yaml
-2019/09/23 15:45:55 Writing file: ingress.yaml
-2019/09/23 15:45:55 Writing file: service.yaml
-2019/09/23 15:45:55 Writing file: cluster_role.yaml
-2019/09/23 15:45:55 Writing file: service_account.yaml
-2019/09/23 15:45:55 Writing file: cluster_role_binding.yaml
-2019/09/23 15:45:55 Writing file: deployment_1.yaml
-```
+## Output
+
+Separate documents with `---`. Empty documents are skipped. Each resource
+needs a string `kind` and `metadata.name`. A Service named `demo` becomes
+`service-demo.yaml`. Repeated names in the same stream get suffixes such as
+`service-demo_1.yaml` and `service-demo_2.yaml`, even across namespaces.
+
+**Existing files with matching names are replaced**, including output symlinks.
+Use a dedicated output directory to avoid replacing source files. New files
+have owner-only permissions on Unix. Unrelated files and stale output from
+earlier runs remain in place.
+
+If a document fails, k8split exits with a nonzero status. Files written
+before the failure remain in the output directory.
