@@ -1,111 +1,140 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/spf13/cobra"
-	"go.yaml.in/yaml/v3"
+	"github.com/spf13/pflag"
+	"go.yaml.in/yaml/v4"
 )
 
-func newCommand() *cobra.Command {
-	var outDir string
-	cmd := &cobra.Command{
-		Use:   "k8split [file|-]",
-		Short: "Split Kubernetes YAML from a file or stdin into separate files",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			input := cmd.InOrStdin()
-			if len(args) == 0 && input == os.Stdin {
-				info, err := os.Stdin.Stat()
-				if err != nil {
-					return fmt.Errorf("checking stdin: %w", err)
-				}
-				if info.Mode()&os.ModeCharDevice != 0 {
-					return fmt.Errorf("provide a file, pipe YAML, or use - to read stdin")
-				}
-			}
-
-			cmd.SilenceUsage = true
-			if len(args) == 1 && args[0] != "-" {
-				file, err := os.Open(args[0])
-				if err != nil {
-					return err
-				}
-				defer file.Close()
-				input = file
-			}
-
-			if err := os.MkdirAll(outDir, 0755); err != nil {
-				return fmt.Errorf("creating output directory: %w", err)
-			}
-			return split(input, outDir, cmd.ErrOrStderr())
-		},
+func main() {
+	if err := runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
 	}
-	cmd.Flags().StringVarP(&outDir, "outdir", "o", ".", "Directory for split manifests")
-	return cmd
+}
+
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	flags := pflag.NewFlagSet("k8split", pflag.ContinueOnError)
+	outDir := flags.StringP("outdir", "o", ".", "Directory for split manifests")
+	help := flags.BoolP("help", "h", false, "Show help")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	const usage = "Usage: k8split [flags] [file|-]"
+	if *help {
+		fmt.Fprintln(stdout, "Split Kubernetes YAML from a file or stdin into separate files.")
+		fmt.Fprintln(stdout, usage)
+		flags.SetOutput(stdout)
+		flags.PrintDefaults()
+		return nil
+	}
+	if flags.NArg() > 1 {
+		return fmt.Errorf("expected at most one input file\n%s", usage)
+	}
+
+	input := stdin
+	if flags.NArg() == 0 {
+		if file, ok := stdin.(*os.File); ok {
+			info, err := file.Stat()
+			if err != nil {
+				return fmt.Errorf("checking stdin: %w", err)
+			}
+			if info.Mode()&os.ModeCharDevice != 0 {
+				return fmt.Errorf("provide a file, pipe YAML, or use - to read stdin\n%s", usage)
+			}
+		}
+	} else if flags.Arg(0) != "-" {
+		file, err := os.Open(flags.Arg(0))
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		input = file
+	}
+
+	if err := os.MkdirAll(*outDir, 0755); err != nil {
+		return fmt.Errorf("creating output directory: %w", err)
+	}
+	return split(input, *outDir, stderr)
 }
 
 func split(input io.Reader, outDir string, progress io.Writer) error {
-	dec := yaml.NewDecoder(input)
+	loader, err := yaml.NewLoader(input)
+	if err != nil {
+		return err
+	}
 	names := make(map[string]int)
 	for i := 1; ; i++ {
-		var data map[string]interface{}
-		if err := dec.Decode(&data); err == io.EOF {
+		var doc yaml.Node
+		if err := loader.Load(&doc); errors.Is(err, io.EOF) {
 			return nil
 		} else if err != nil {
 			return fmt.Errorf("reading document %d: %w", i, err)
+		}
+
+		// Decode the entire mapping to catch duplicate keys even outside metadata.
+		// Write the original node to preserve comments, ordering and aliases.
+		var data map[string]any
+		if err := doc.Decode(&data); err != nil {
+			return fmt.Errorf("decoding document %d: %w", i, err)
 		}
 		if len(data) == 0 {
 			continue
 		}
 
-		kind, _ := data["kind"].(string)
-		metadata, _ := data["metadata"].(map[string]interface{})
-		name, _ := metadata["name"].(string)
-		if strings.TrimSpace(kind) == "" {
-			return fmt.Errorf("document %d: missing or invalid kind", i)
-		}
-		if strings.TrimSpace(name) == "" {
-			return fmt.Errorf("document %d: missing or invalid metadata.name", i)
-		}
-		base := strings.ToLower(kind + "-" + name)
-		if strings.ContainsAny(base, "/\\:\x00") {
-			return fmt.Errorf("document %d: unsafe filename in kind or metadata.name", i)
-		}
-
-		stem := base
-		for names[stem] > 0 {
-			stem = fmt.Sprintf("%s_%d", base, names[base])
-			names[base]++
-		}
-		names[stem] = 1
-		path := filepath.Join(outDir, stem+".yaml")
-		p, err := yaml.Marshal(data)
+		filename, err := manifestFilename(data, names)
 		if err != nil {
-			return fmt.Errorf("encoding document %d: %w", i, err)
+			return fmt.Errorf("document %d: %w", i, err)
 		}
-		if err := writeManifest(path, p); err != nil {
+		path := filepath.Join(outDir, filename)
+		if err := writeManifest(path, &doc); err != nil {
 			return fmt.Errorf("writing document %d to %s: %w", i, path, err)
 		}
 		fmt.Fprintln(progress, "Wrote", path)
 	}
 }
 
-// Replace the directory entry without following an existing output symlink.
-func writeManifest(path string, data []byte) error {
+func manifestFilename(data map[string]any, names map[string]int) (string, error) {
+	kind, _ := data["kind"].(string)
+	metadata, _ := data["metadata"].(map[string]any)
+	name, _ := metadata["name"].(string)
+	if strings.TrimSpace(kind) == "" {
+		return "", errors.New("missing or invalid kind")
+	}
+	if strings.TrimSpace(name) == "" {
+		return "", errors.New("missing or invalid metadata.name")
+	}
+	base := strings.ToLower(kind + "-" + name)
+	if strings.ContainsAny(base, "/\\:\x00") {
+		return "", errors.New("unsafe filename in kind or metadata.name")
+	}
+
+	stem := base
+	for names[stem] > 0 {
+		stem = fmt.Sprintf("%s_%d", base, names[base])
+		names[base]++
+	}
+	names[stem] = 1
+	return stem + ".yaml", nil
+}
+
+// Replace the directory entry only after the YAML stream and file close cleanly.
+func writeManifest(path string, doc *yaml.Node) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".k8split-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	_, writeErr := file.Write(data)
+	dumpErr := dumpManifest(file, doc)
 	closeErr := file.Close()
-	if writeErr != nil {
-		return writeErr
+	if dumpErr != nil {
+		return dumpErr
 	}
 	if closeErr != nil {
 		return closeErr
@@ -113,8 +142,13 @@ func writeManifest(path string, data []byte) error {
 	return os.Rename(file.Name(), path)
 }
 
-func main() {
-	if err := newCommand().Execute(); err != nil {
-		os.Exit(1)
+func dumpManifest(w io.Writer, doc *yaml.Node) error {
+	dumper, err := yaml.NewDumper(w, yaml.WithLineWidth(-1))
+	if err != nil {
+		return err
 	}
+	if err := dumper.Dump(doc); err != nil {
+		return err
+	}
+	return dumper.Close()
 }

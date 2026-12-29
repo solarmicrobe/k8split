@@ -5,7 +5,7 @@ to prepare manifests for Kustomize.
 
 ## Install
 
-From a checkout with Go 1.17 or newer, run `go install .`.
+From a checkout with Go 1.18 or newer, run `go install .`.
 
 ## Usage
 
@@ -25,6 +25,10 @@ current directory. k8split creates missing directories and reports each
 written file on stderr.
 
 ## Output
+
+The splitter keeps comments, key order, anchors, aliases, and scalar styles
+where possible. It re-encodes YAML with two-space indentation, so whitespace
+can change. Duplicate mapping keys anywhere in a resource are rejected.
 
 Separate documents with `---`. Empty documents are skipped. Each resource
 needs a string `kind` and `metadata.name`. A Service named `demo` becomes
