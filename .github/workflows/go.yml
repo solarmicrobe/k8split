@@ -13,6 +13,10 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.26.x', 'stable']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -21,12 +25,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
-          go-version: 'stable'
+          go-version: ${{ matrix.go }}
+          check-latest: true
       - run: go mod download
       - run: go mod verify
       - run: go vet ./...
       - run: make coverage
       - run: make test-cli
       - run: make test-race
-      - if: github.event_name == 'schedule'
+      - if: github.event_name == 'schedule' && matrix.go == 'stable'
         run: make fuzz FUZZTIME=30s

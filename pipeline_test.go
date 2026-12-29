@@ -15,6 +15,16 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+func TestDefaultOutputDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := runCLI(nil, strings.NewReader(service), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, "service-demo.yaml"); !strings.Contains(got, "name: demo") {
+		t.Fatalf("unexpected manifest in working directory: %s", got)
+	}
+}
+
 func TestPipe(t *testing.T) {
 	dir := t.TempDir()
 	reader, writer, err := os.Pipe()

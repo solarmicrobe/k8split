@@ -133,11 +133,8 @@ func writeManifest(path string, doc *yaml.Node) error {
 	defer os.Remove(file.Name())
 	dumpErr := dumpManifest(file, doc)
 	closeErr := file.Close()
-	if dumpErr != nil {
-		return dumpErr
-	}
-	if closeErr != nil {
-		return closeErr
+	if err := errors.Join(dumpErr, closeErr); err != nil {
+		return err
 	}
 	return os.Rename(file.Name(), path)
 }
