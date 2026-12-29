@@ -42,3 +42,14 @@ earlier runs remain in place.
 
 If a document fails, k8split exits with a nonzero status. Files written
 before the failure remain in the output directory.
+
+## Testing
+
+Run `make test` for the regression suite and fuzz seeds. Use `make test-cli`
+to check the compiled binary in a shell pipeline and `make test-race` to
+run the Go race detector.
+
+`make coverage` writes the full statement profile to `bin/coverage.out` and
+fails below 90% overall coverage. Run `make fuzz` to fuzz filename generation
+and YAML splitting for 10 seconds each. Override the duration with
+`make fuzz FUZZTIME=30s`.
