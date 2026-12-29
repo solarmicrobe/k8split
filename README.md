@@ -5,16 +5,13 @@ to prepare manifests for Kustomize.
 
 ## Install
 
-From a checkout with Go 1.26.0 or newer, run `go install .`.
+From a checkout with Go 1.26.0 or newer, run `make build` to create
+`bin/k8split`. To install the command on your Go path, run `go install .`.
 
 We support the two Go release lines maintained by the Go project. CI tests
 the latest patch of the minimum line and the latest stable Go release.
 When a new Go release line ships, review the minimum in `go.mod`, the CI
 matrix, and these installation instructions together.
-
-Use `make release-build` to build `bin/k8split` with the latest stable Go
-patch. This target needs network access to resolve the version and download
-the toolchain if needed. It does not publish the binary.
 
 ## Usage
 

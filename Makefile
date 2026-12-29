@@ -1,14 +1,9 @@
 FUZZTIME ?= 10s
 
-.PHONY: build release-build test coverage test-race test-cli fuzz
+.PHONY: build test coverage test-race test-cli fuzz
 
 build:
 	go build -o bin/k8split .
-
-release-build:
-	@version=$$(go list -m -f '{{.Version}}' go@latest) && \
-		GOTOOLCHAIN=go$$version go build -trimpath -o bin/k8split .
-	go version bin/k8split
 
 test:
 	go test ./...
