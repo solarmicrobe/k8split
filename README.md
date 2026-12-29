@@ -13,6 +13,15 @@ the latest patch of the minimum line and the latest stable Go release.
 When a new Go release line ships, review the minimum in `go.mod`, the CI
 matrix, and these installation instructions together.
 
+Use `make release-build` to build `bin/k8split` with the latest stable Go
+patch. This target needs network access to resolve the version and download
+the toolchain if needed. It does not publish the binary.
+
+For Homebrew packaging, run `make release-archives` with `zip` and `shasum`
+installed. This creates macOS and Linux ZIPs for ARM64 and x86-64 under
+`bin/release/`. Verify them with `(cd bin/release && shasum -a 256 -c checksums.txt)`.
+Use those exact archives and checksums for the GitHub release and tap formula.
+
 ## Usage
 
 ```sh
